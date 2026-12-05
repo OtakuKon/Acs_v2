@@ -1,0 +1,49 @@
+@media(max-width:1100px) {
+    .erp-grid-main {
+        grid-template-columns: 1fr
+    }
+
+    .erp-form-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr))
+    }
+}
+
+@media(max-width:700px) {
+    .erp-brandbar {
+        padding: 0 12px
+    }
+
+    .erp-main {
+        padding: 12px
+    }
+
+    .erp-form-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr))
+    }
+
+    .erp-nav {
+        justify-content: flex-start
+    }
+
+    .erp-grid-main {
+        gap: 10px
+    }
+
+    .erp-pagination {
+        align-items: flex-start;
+        flex-direction: column
+    }
+
+    .erp-pagination nav {
+        justify-content: flex-start
+    }
+}
+
+html,
+body,
+button,
+input,
+select,
+textarea {
+    font-family: Cairo, Tahoma, Arial, sans-serif
+}

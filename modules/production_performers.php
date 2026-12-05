@@ -1,0 +1,24 @@
+<?php
+$performerMessage='';
+$accSet=getAccSettings($pdo);
+if($_SERVER['REQUEST_METHOD']==='POST'&&isset($_POST['save_performer'])){
+    try{
+        $id=(int)($_POST['performer_id']??0);$name=trim($_POST['performer_name']??'');$phone=trim($_POST['phone']??'');$notes=trim($_POST['notes']??'');
+        if($name==='')throw new Exception('اسم المنفذ مطلوب.');
+        $check=$pdo->prepare('SELECT id FROM production_performers WHERE performer_name=? AND id<>?');$check->execute([$name,$id]);if($check->fetchColumn())throw new Exception('يوجد منفذ مسجل بهذا الاسم.');
+        $pdo->beginTransaction();
+        if($id){$oldPerformer=$pdo->prepare('SELECT account_code FROM production_performers WHERE id=? FOR UPDATE');$oldPerformer->execute([$id]);$oldAccount=(string)$oldPerformer->fetchColumn();$accountCode=erpEnsureLinkedPayableAccount($pdo,(string)($accSet['external_performer_payable_parent_account']??''),'منفذ خارجي / '.$name,$oldAccount);$pdo->prepare('UPDATE production_performers SET performer_name=?,account_code=?,phone=?,notes=? WHERE id=?')->execute([$name,$accountCode,$phone,$notes,$id]);}
+        else{$accountCode=erpEnsureLinkedPayableAccount($pdo,(string)($accSet['external_performer_payable_parent_account']??''),'منفذ خارجي / '.$name);$pdo->prepare('INSERT INTO production_performers(performer_name,account_code,phone,notes) VALUES(?,?,?,?)')->execute([$name,$accountCode,$phone,$notes]);}
+        $pdo->commit();
+        $performerMessage='<div class="erp-alert erp-alert-success">تم الحفظ بنجاح.</div>';
+    }catch(Throwable $e){$performerMessage='<div class="erp-alert erp-alert-error">'.htmlspecialchars($e->getMessage()).'</div>';}
+}
+if(isset($_GET['toggle_performer'])){$id=(int)$_GET['toggle_performer'];$pdo->prepare('UPDATE production_performers SET is_active=1-is_active WHERE id=?')->execute([$id]);header('Location: index.php?page=production&tab=performers');exit;}
+$performerEdit=null;if(isset($_GET['edit_performer'])){$st=$pdo->prepare('SELECT * FROM production_performers WHERE id=?');$st->execute([(int)$_GET['edit_performer']]);$performerEdit=$st->fetch();}
+$performers=$pdo->query('SELECT * FROM production_performers ORDER BY is_active DESC,performer_name')->fetchAll();
+?>
+<div class="erp-page-head no-print"><div><div class="erp-kicker">إعدادات الإنتاج</div><h2>المنفذون الخارجيون</h2></div><button type="button" class="erp-btn erp-btn-secondary" onclick="window.print()"><i class="fas fa-print"></i> طباعة</button></div>
+<div class="no-print" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px"><a class="erp-btn erp-btn-secondary" href="index.php?page=production">إنتاج - تصنيع</a><a class="erp-btn erp-btn-secondary" href="index.php?page=production&tab=advanced">إنتاج خياطة</a><a class="erp-btn erp-btn-primary" href="index.php?page=production&tab=performers">المنفذون الخارجيون</a><a class="erp-btn erp-btn-secondary" href="index.php?page=production&tab=movements">حركة الإنتاج</a></div>
+<?=$performerMessage?>
+<div class="erp-grid erp-grid-main"><section class="erp-card no-print"><h3><?=$performerEdit?'تعديل منفذ':'إضافة منفذ'?></h3><form method="POST" class="erp-form-grid"><input type="hidden" name="save_performer" value="1"><input type="hidden" name="performer_id" value="<?=$performerEdit['id']??0?>"><label style="grid-column:span 2">اسم المنفذ<input name="performer_name" required maxlength="150" value="<?=htmlspecialchars($performerEdit['performer_name']??'')?>"></label><div class="erp-help">سيُنشئ النظام تلقائياً حساباً ترحيلياً باسم المنفذ تحت حساب «مستحقات المنفذين الخارجيين» ضمن الخصوم المتداولة.</div><label>الهاتف (اختياري)<input name="phone" value="<?=htmlspecialchars($performerEdit['phone']??'')?>"></label><label style="grid-column:span 3">ملاحظات<input name="notes" value="<?=htmlspecialchars($performerEdit['notes']??'')?>"></label><div class="erp-actions" style="grid-column:span 3"><a class="erp-btn erp-btn-secondary" href="index.php?page=production&tab=performers">جديد</a><button class="erp-btn erp-btn-primary">حفظ</button></div></form></section>
+<section class="erp-card"><h3>قائمة المنفذين</h3><div class="erp-table-wrap"><table class="erp-table"><thead><tr><th>الاسم</th><th>حساب الالتزام</th><th>الهاتف</th><th>الحالة</th><th class="no-print">إجراءات</th></tr></thead><tbody><?php foreach($performers as $person):?><tr><td><?=htmlspecialchars($person['performer_name'])?></td><td><?=htmlspecialchars($person['account_code']??'غير مرتبط')?></td><td><?=htmlspecialchars($person['phone']??'')?></td><td><?=$person['is_active']?'نشط':'معطل'?></td><td class="no-print"><a href="index.php?page=production&tab=performers&edit_performer=<?=$person['id']?>">تعديل</a> · <a href="index.php?page=production&tab=performers&toggle_performer=<?=$person['id']?>"><?=$person['is_active']?'تعطيل':'تفعيل'?></a></td></tr><?php endforeach;?><?php if(!$performers):?><tr><td colspan="5">لا يوجد منفذون مسجلون.</td></tr><?php endif;?></tbody></table></div></section></div>

@@ -1,0 +1,15 @@
+@font-face {
+    font-family: Cairo;
+    src: url('../fonts/cairo-arabic-400.woff2') format('woff2');
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap
+}
+
+@font-face {
+    font-family: Cairo;
+    src: url('../fonts/cairo-arabic-700.woff2') format('woff2');
+    font-style: normal;
+    font-weight: 700 900;
+    font-display: swap
+}
