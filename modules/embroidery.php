@@ -4,6 +4,8 @@ $tab = $_GET['tab'] ?? 'factories';
 $msg = '';
 $accSettings = getAccSettings($pdo);
 $perms = getUserPerms($pdo);
+function embQueueOrderSync(PDO $pdo,int $id):void{$s=$pdo->prepare('SELECT * FROM embroidery_orders WHERE id=? LIMIT 1');$s->execute([$id]);$h=$s->fetch();if(!$h)return;$d=$pdo->prepare('SELECT * FROM embroidery_order_lines WHERE order_id=? ORDER BY id');$d->execute([$id]);erpSyncQueueAggregate($pdo,'embroidery_order_aggregate',$h['order_no'],['header'=>$h,'details'=>$d->fetchAll()],(int)($h['branch_id']??($_SESSION['branch_id']??1)));}
+function embQueueReceiptSync(PDO $pdo,int $id):void{$s=$pdo->prepare('SELECT * FROM embroidery_receipts WHERE id=? LIMIT 1');$s->execute([$id]);$h=$s->fetch();if(!$h)return;erpSyncQueueAggregate($pdo,'embroidery_receipt_aggregate',$h['receipt_no'],['header'=>$h],(int)($h['branch_id']??($_SESSION['branch_id']??1)));}
 $currencies=$pdo->query('SELECT currency_code,currency_name,exchange_rate,is_local FROM currencies ORDER BY is_local DESC,currency_code')->fetchAll();
 $factories = $factories ?? [];
 $orders = $orders ?? [];
@@ -39,7 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_embroidery_send'
             if (!$itemName) throw new Exception('الصنف المحدد غير موجود.');
             $pdo->prepare('UPDATE embroidery_order_lines SET item_code=?,item_name=?,unit_name=?,factor=?,qty=?,price=?,total=? WHERE order_id=?')
                 ->execute([$itemCode,$itemName,$unitName,$factor,$qty,$price,$qty*$price,$editId]);
-            if (isset($_POST['post_now'])) embPostSendOrderNow($pdo,$editId,$accSettings);
+             if (isset($_POST['post_now'])) embPostSendOrderNow($pdo,$editId,$accSettings); else embQueueOrderSync($pdo,$editId);
             $msg = '<div class="erp-alert erp-alert-success">تم تحديث العملية بنجاح'.(isset($_POST['post_now'])?' وترحيلها.':' وحفظها كمسودة.').'</div>';
         } else {
             $orderNo = embAutoOrderNo();
@@ -49,7 +51,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_embroidery_send'
             $line = $pdo->prepare('INSERT INTO embroidery_order_lines (order_id,item_code,item_name,unit_name,factor,qty,price,total) SELECT ?,item_code,item_name,?,?,?, ?,? FROM items WHERE item_code=?');
             $line->execute([$orderId,$unitName,$factor,$qty,$price,$qty*$price,$itemCode]);
             if (!$line->rowCount()) throw new Exception('الصنف المحدد غير موجود.');
-            if (isset($_POST['post_now'])) embPostSendOrderNow($pdo,$orderId,$accSettings);
+             if (isset($_POST['post_now'])) embPostSendOrderNow($pdo,$orderId,$accSettings); else embQueueOrderSync($pdo,$orderId);
             $msg = '<div class="erp-alert erp-alert-success">تم حفظ عملية استلام عمل التطريز'.(isset($_POST['post_now'])?' وصرف القماش وترحيل القيد.':'.').'</div>';
         }
         $pdo->commit();
@@ -95,7 +97,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['save_embroidery_recei
                 ->execute([$orderId,$receiptNo,$receiptDate,$fabricWh,$patternWh,$embroideredQty,$returnedQty,$patternQty,$patternCode,$patternName,$patternUnit,$patternFactor,$patternPrice,$currencyCode,$exchangeRate,$notes]);
             $receiptId=(int)$pdo->lastInsertId();
         }
-        if(isset($_POST['post_now'])) embPostReceiveReceipt($pdo,$receiptId,$accSettings);
+         if(isset($_POST['post_now'])) embPostReceiveReceipt($pdo,$receiptId,$accSettings); else embQueueReceiptSync($pdo,$receiptId);
         $pdo->commit(); $msg='<div class="erp-alert erp-alert-success">تم حفظ استلام العمل المطرز'.(isset($_POST['post_now'])?' وترحيله.':'.').'</div>';
     } catch(Throwable $e){ if($pdo->inTransaction())$pdo->rollBack(); $msg='<div class="erp-alert erp-alert-error">خطأ: '.embEsc($e->getMessage()).'</div>'; }
 }
@@ -204,7 +206,7 @@ function embPostSendOrderNow(PDO $p, int $orderId, array $a): void {
     $shId=(int)$p->lastInsertId();
     $ins=$p->prepare("INSERT INTO stock_details(header_id,item_code,unit_name,factor,book_qty,qty,cost_price,total_cost) VALUES(?,?,?,?,0,?,?,?)");
     foreach($stockLines as $sl) $ins->execute([$shId,$sl['item_code'],$sl['unit_name'],$sl['factor'],$sl['qty'],$sl['cost_price'],$sl['total_cost']]);
-    $p->prepare("UPDATE embroidery_orders SET is_posted=1,journal_id=? WHERE id=?")->execute([$jid,$orderId]);
+     $p->prepare("UPDATE embroidery_orders SET is_posted=1,journal_id=? WHERE id=?")->execute([$jid,$orderId]);embQueueOrderSync($p,$orderId);
 }
 
 function embUnpostSendOrderNow(PDO $p, int $orderId): void {
@@ -214,7 +216,7 @@ function embUnpostSendOrderNow(PDO $p, int $orderId): void {
     if($r->fetchColumn()) throw new Exception('لا يمكن إلغاء الترحيل لأن العملية لديها استلام مطرز مرحّل.');
     if($o['journal_id']) $p->prepare('UPDATE journal_headers SET is_posted=0 WHERE id=?')->execute([$o['journal_id']]);
     $p->prepare("UPDATE stock_headers SET is_posted=0,journal_id=NULL WHERE doc_no=? AND op_type='embroidery_send'")->execute([$o['order_no']]);
-    $p->prepare("UPDATE embroidery_orders SET is_posted=0,journal_id=NULL WHERE id=?")->execute([$orderId]);
+     $p->prepare("UPDATE embroidery_orders SET is_posted=0,journal_id=NULL WHERE id=?")->execute([$orderId]);embQueueOrderSync($p,$orderId);
 }
 
 function embGetOrCreatePattern(PDO $p, string $name, string $unit, float $price): string {
@@ -298,8 +300,8 @@ function embPostReceiveReceipt(PDO $p, int $receiptId, array $a): void {
         $p->prepare("INSERT INTO stock_details(header_id,item_code,unit_name,factor,book_qty,qty,cost_price,total_cost) VALUES(?,?,?,?,0,?,?,?)")
           ->execute([$shIdPat,$r['pattern_item_code'],$patternUnit,$patternFactor,$totalPatQty,$unitCostPat,$patternTotalCost]);
     }
-    $p->prepare("UPDATE embroidery_receipts SET is_posted=1,journal_id=? WHERE id=?")->execute([$jid,$receiptId]);
-    $p->prepare("UPDATE embroidery_orders SET status='received' WHERE id=?")->execute([$orderId]);
+     $p->prepare("UPDATE embroidery_receipts SET is_posted=1,journal_id=? WHERE id=?")->execute([$jid,$receiptId]);embQueueReceiptSync($p,$receiptId);
+     $p->prepare("UPDATE embroidery_orders SET status='received' WHERE id=?")->execute([$orderId]);embQueueOrderSync($p,$orderId);
 }
 
 function embUnpostReceiveReceipt(PDO $p, int $receiptId): void {
@@ -309,7 +311,7 @@ function embUnpostReceiveReceipt(PDO $p, int $receiptId): void {
     if($r['journal_id']) $p->prepare("UPDATE journal_headers SET is_posted=0 WHERE id=?")->execute([$r['journal_id']]);
     $p->prepare("UPDATE stock_headers SET is_posted=0,journal_id=NULL WHERE doc_no LIKE ? AND op_type='embroidery_receive'")->execute([$r['receipt_no'].'%']);
     $p->prepare("UPDATE embroidery_receipts SET is_posted=0,journal_id=NULL WHERE id=?")->execute([$receiptId]);
-    $p->prepare("UPDATE embroidery_orders SET status='sent' WHERE id=?")->execute([$r['order_id']]);
+     $p->prepare("UPDATE embroidery_orders SET status='sent' WHERE id=?")->execute([$r['order_id']]);embQueueReceiptSync($p,$receiptId);embQueueOrderSync($p,(int)$r['order_id']);
 }
 
 if (isset($_GET['receipt_action'], $_GET['receipt_id'])) {
@@ -332,6 +334,7 @@ if (isset($_GET['receipt_action'], $_GET['receipt_id'])) {
         } elseif ($receiptAction === 'delete') {
             if ((int)$receipt['is_posted']) throw new Exception('لا يمكن حذف سند مرحّل؛ استخدم إلغاء الترحيل أولاً.');
             $pdo->prepare('DELETE FROM embroidery_receipts WHERE id=?')->execute([$receiptActionId]);
+            erpSyncQueueAggregateDelete($pdo,'embroidery_receipt_aggregate',$receipt['receipt_no'],['receipt_id'=>$receiptActionId],(int)($_SESSION['branch_id']??1));
             $msg = '<div class="erp-alert erp-alert-success">تم حذف مسودة الاستلام.</div>';
         }
         $pdo->commit();
@@ -356,7 +359,9 @@ if (isset($_GET['action']) && (isset($_GET['id']) || isset($_GET['edit_order']))
         } elseif ($action === 'delete') {
             $st=$pdo->prepare('SELECT is_posted FROM embroidery_orders WHERE id=?'); $st->execute([$actionId]);
             if ((int)$st->fetchColumn()) throw new Exception('لا يمكن حذف عملية مرحلة؛ استخدم إلغاء الترحيل أولاً.');
+            $oldOrder=$pdo->prepare('SELECT order_no FROM embroidery_orders WHERE id=?');$oldOrder->execute([$actionId]);$oldOrderNo=(string)$oldOrder->fetchColumn();
             $pdo->prepare('DELETE FROM embroidery_orders WHERE id=?')->execute([$actionId]);
+            erpSyncQueueAggregateDelete($pdo,'embroidery_order_aggregate',$oldOrderNo,['order_id'=>$actionId],(int)($_SESSION['branch_id']??1));
             $msg = '<div class="erp-alert erp-alert-success">تم حذف المسودة.</div>';
         } elseif ($action === 'delete_factory') {
             $check=$pdo->prepare('SELECT COUNT(*) FROM embroidery_orders WHERE factory_id=?');

@@ -1,6 +1,7 @@
 <?php
 require_once __DIR__.'/app/branch_pdo.php';
 require_once __DIR__.'/app/account_template.php';
+require_once __DIR__.'/app/sync_foundation.php';
 $GLOBALS['erpBranchContext']=(int)($_SESSION['branch_id']??$_POST['branch_id']??$_GET['branch_id']??1);
 $GLOBALS['erpBranchReady']=false;
 $host = 'localhost'; $dbname = 'acs_erp'; $username = 'root'; $password = '';
@@ -13,6 +14,8 @@ try {
 } catch (PDOException $e) {
     die("<div style='direction:rtl;font-family:tahoma;padding:20px;background:#fee2e2;color:#991b1b;'>خطأ في الاتصال بقاعدة البيانات acs_erp. تأكد من استيراد schema.sql.</div>");
 }
+erpEnsureSyncFoundation($pdo);
+erpSyncRegisterDevice($pdo,(int)($GLOBALS['erpBranchContext']??1),'hybrid');
 function erpNextItemCode(PDO $pdo): string {
     $next = (int)$pdo->query("SELECT COALESCE(MAX(CAST(item_code AS UNSIGNED)),0)+1 FROM items WHERE item_code REGEXP '^[0-9]+$'")->fetchColumn();
     return (string)max(1, $next);
@@ -544,6 +547,21 @@ function createAutoJournal($pdo, $type, $refNo, $date, $desc, $lines) {
         $r = $l['rate'] ?? 1; $df = $l['debit'] ?? 0; $cf = $l['credit'] ?? 0;
         $ins->execute([$jId, $l['account'], $l['currency'] ?? 'YER', $r, $df, $cf, $df*$r, $cf*$r, $l['notes'] ?? $desc]);
     }
+    erpSyncQueueAggregate($pdo, 'journal_aggregate', $type.':'.$refNo, [
+        'voucher_no'=>$vNo,
+        'voucher_type'=>$type,
+        'voucher_date'=>$date,
+        'branch_id'=>$branchId,
+        'period_id'=>$periodId,
+        'reference_no'=>$refNo,
+        'description'=>$desc,
+        'is_posted'=>1,
+        'created_by'=>(int)($_SESSION['user_id']??1),
+        'details'=>array_map(static function(array $line) use ($desc): array {
+            $rate=(float)($line['rate']??1);$debit=(float)($line['debit']??0);$credit=(float)($line['credit']??0);
+            return ['account_code'=>(string)$line['account'],'currency_code'=>(string)($line['currency']??'YER'),'exchange_rate'=>$rate,'debit_foreign'=>$debit,'credit_foreign'=>$credit,'debit_local'=>$debit*$rate,'credit_local'=>$credit*$rate,'line_notes'=>(string)($line['notes']??$desc)];
+        }, $lines),
+    ], $branchId);
     return $jId;
 }
 function getItemStock($pdo, $itemCode, $whId = null) {

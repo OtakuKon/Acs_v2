@@ -15,6 +15,13 @@ function invoiceFindItemUnit(PDO $pdo, string $itemCode, string $unitName): arra
     return ['factor'=>1,'sale_price'=>$it['sale_price'],'cost_price'=>$it['cost_price'],'item_sale_price'=>$it['sale_price']];
 }
 
+function invoiceQueueSync(PDO $pdo, int $id): void {
+    $h=$pdo->prepare('SELECT * FROM invoice_headers WHERE id=? LIMIT 1');$h->execute([$id]);$header=$h->fetch();
+    if(!$header)return;
+    $d=$pdo->prepare('SELECT * FROM invoice_details WHERE inv_id=? ORDER BY id');$d->execute([$id]);
+    erpSyncQueueAggregate($pdo,'invoice_aggregate',$header['inv_type'].':'.$header['inv_no'],['header'=>$header,'details'=>$d->fetchAll()],(int)($header['branch_id']??($_SESSION['branch_id']??1)));
+}
+
 function invoicePost(PDO $pdo, int $id): void {
     $st = $pdo->prepare("SELECT * FROM invoice_headers WHERE id=? LIMIT 1"); $st->execute([$id]); $h = $st->fetch();
     if (!$h || $h['is_posted']) return;
@@ -43,12 +50,14 @@ function invoicePost(PDO $pdo, int $id): void {
     }
     $jId = createAutoJournal($pdo, $h['inv_type'], $h['inv_no'], $h['inv_date'], ($h['inv_type']==='purchases'?'فاتورة مشتريات رقم ':'فاتورة مبيعات رقم ').$h['inv_no'], $lines);
     $pdo->prepare("UPDATE invoice_headers SET is_posted=1,journal_id=? WHERE id=?")->execute([$jId,$id]);
+    invoiceQueueSync($pdo,$id);
 }
 
 function invoiceUnpost(PDO $pdo, int $id): void {
     $st = $pdo->prepare("SELECT journal_id FROM invoice_headers WHERE id=?"); $st->execute([$id]); $jid = intval($st->fetchColumn());
     if ($jid) $pdo->prepare("UPDATE journal_headers SET is_posted=0 WHERE id=?")->execute([$jid]);
     $pdo->prepare("UPDATE invoice_headers SET is_posted=0,journal_id=NULL WHERE id=?")->execute([$id]);
+    invoiceQueueSync($pdo,$id);
 }
 
 if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['save_invoice'])) {
@@ -90,6 +99,7 @@ if ($_SERVER['REQUEST_METHOD']==='POST' && isset($_POST['save_invoice'])) {
         $ins=$pdo->prepare("INSERT INTO invoice_details (inv_id,item_code,unit_name,factor,qty,price,total) VALUES (?,?,?,?,?,?,?)");
         foreach($lines as $l) $ins->execute([$id,$l['code'],$l['unit'],$l['factor'],$l['qty'],$l['price'],$l['total']]);
         if ($postNow) invoicePost($pdo,$id);
+        if (!$postNow) invoiceQueueSync($pdo,$id);
         $pdo->commit(); $msg='<div class="erp-alert erp-alert-success">تم حفظ الفاتورة بنجاح.</div>';
     } catch (Throwable $e) { if ($pdo->inTransaction()) $pdo->rollBack(); $msg='<div class="erp-alert erp-alert-error">خطأ: '.htmlspecialchars($e->getMessage()).'</div>'; }
 }
@@ -98,7 +108,7 @@ if (isset($_GET['action'],$_GET['id'])) {
     $id=intval($_GET['id']);
     if ($_GET['action']==='post' && ($perms['can_post']??1)) { try {$pdo->beginTransaction(); invoicePost($pdo,$id); $pdo->commit(); $msg='<div class="erp-alert erp-alert-success">تم ترحيل الفاتورة.</div>'; } catch(Throwable $e){if($pdo->inTransaction())$pdo->rollBack();$msg='<div class="erp-alert erp-alert-error">'.$e->getMessage().'</div>';}}
     if ($_GET['action']==='unpost' && ($perms['can_unpost']??1)) { invoiceUnpost($pdo,$id); $msg='<div class="erp-alert erp-alert-success">تم إلغاء ترحيل الفاتورة.</div>'; }
-    if ($_GET['action']==='delete' && ($perms['can_delete']??1)) { $st=$pdo->prepare("SELECT is_posted FROM invoice_headers WHERE id=?");$st->execute([$id]); if(!(int)$st->fetchColumn()){$pdo->prepare("DELETE FROM invoice_headers WHERE id=?")->execute([$id]);$msg='<div class="erp-alert erp-alert-success">تم حذف الفاتورة.</div>';} }
+    if ($_GET['action']==='delete' && ($perms['can_delete']??1)) { $st=$pdo->prepare("SELECT inv_type,inv_no,is_posted FROM invoice_headers WHERE id=?");$st->execute([$id]);$old=$st->fetch(); if($old&&!((int)$old['is_posted'])){$pdo->prepare("DELETE FROM invoice_headers WHERE id=?")->execute([$id]);erpSyncQueueAggregateDelete($pdo,'invoice_aggregate',$old['inv_type'].':'.$old['inv_no'],['invoice_id'=>$id],(int)($_SESSION['branch_id']??1));$msg='<div class="erp-alert erp-alert-success">تم حذف الفاتورة.</div>';} }
 }
 
 $editId=intval($_GET['edit']??0); $editHeader=null; $editDetails=[];
@@ -146,7 +156,7 @@ $sql.=" ORDER BY ih.inv_date DESC,ih.id DESC LIMIT 100";$st=$pdo->prepare($sql);
     </form>
     <div class="erp-list">
       <?php foreach($invoices as$iv):?>
-        <a class="erp-list-row" href="index.php?page=<?=$isPurchase?'purchases':'sales']?>&edit=<?=$iv['id']?>">
+        <a class="erp-list-row" href="index.php?page=<?=$isPurchase?'purchases':'sales'?>&edit=<?=$iv['id']?>">
           <div>
             <b><?=$iv['inv_no']?></b>
             <small><?=htmlspecialchars($iv['partner_name']??'نقدي')?></small>
@@ -157,13 +167,13 @@ $sql.=" ORDER BY ih.inv_date DESC,ih.id DESC LIMIT 100";$st=$pdo->prepare($sql);
           </div>
         </a>
         <div class="erp-row-actions">
-          <a href="index.php?page=<?=$isPurchase?'purchases':'sales']?>&edit=<?=$iv['id']?>">عرض / تعديل</a>
+          <a href="index.php?page=<?=$isPurchase?'purchases':'sales'?>&edit=<?=$iv['id']?>">عرض / تعديل</a>
           <?php if(!$iv['is_posted']):?>
-            <a href="index.php?page=<?=$isPurchase?'purchases':'sales']?>&action=post&id=<?=$iv['id']?>">ترحيل</a>
+            <a href="index.php?page=<?=$isPurchase?'purchases':'sales'?>&action=post&id=<?=$iv['id']?>">ترحيل</a>
           <?php endif;if($iv['is_posted']):?>
-            <a href="index.php?page=<?=$isPurchase?'purchases':'sales']?>&action=unpost&id=<?=$iv['id']?>">إلغاء ترحيل</a>
+            <a href="index.php?page=<?=$isPurchase?'purchases':'sales'?>&action=unpost&id=<?=$iv['id']?>">إلغاء ترحيل</a>
           <?php endif;if(!$iv['is_posted']):?>
-            <a class="danger" href="index.php?page=<?=$isPurchase?'purchases':'sales']?>&action=delete&id=<?=$iv['id']?>" onclick="return confirm('حذف الفاتورة؟')">حذف</a>
+            <a class="danger" href="index.php?page=<?=$isPurchase?'purchases':'sales'?>&action=delete&id=<?=$iv['id']?>" onclick="return confirm('حذف الفاتورة؟')">حذف</a>
           <?php endif;?>
         </div>
       <?php endforeach;?>

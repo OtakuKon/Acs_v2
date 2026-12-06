@@ -32,6 +32,12 @@ if($_SERVER['REQUEST_METHOD']==='POST'){
    if($id){$check=$pdo->prepare("SELECT is_posted,reference_no FROM journal_headers WHERE id=? AND voucher_type=?");$check->execute([$id,$type]);$existingVoucher=$check->fetch();if(!$existingVoucher)throw new Exception('السند المطلوب غير موجود');if(preg_match('/^(PAY|ABS|LEV)-/',(string)$existingVoucher['reference_no']))throw new Exception('قيد آلي مرتبط بالموظف؛ يُدار من شاشة شؤون الموظفين ولا يمكن تعديله يدوياً.');if((int)$existingVoucher['is_posted'])throw new Exception('ألغِ ترحيل السند قبل تعديله');$pdo->prepare("UPDATE journal_headers SET voucher_no=?,voucher_date=?,description=?,is_posted=? WHERE id=?")->execute([$no,$date,$desc,$post,$id]);$pdo->prepare("DELETE FROM journal_details WHERE header_id=?")->execute([$id]);$headerId=$id;
    }else{$pdo->prepare("INSERT INTO journal_headers(voucher_no,voucher_type,voucher_date,branch_id,period_id,description,is_posted,created_by) VALUES(?,?,?,?,?,?,?,?)")->execute([$no,$type,$date,(int)($_SESSION['branch_id']??1),(int)($_SESSION['period_id']??1),$desc,$post,$_SESSION['user_id']??1]);$headerId=(int)$pdo->lastInsertId();}
    $insert=$pdo->prepare("INSERT INTO journal_details(header_id,account_code,currency_code,exchange_rate,debit_foreign,credit_foreign,debit_local,credit_local,line_notes) VALUES(?,?,?,?,?,?,?,?,?)");foreach($lines as$line)$insert->execute([$headerId,$line[0],$line[1],$line[2],$line[3],$line[4],$line[5],$line[6],$line[7]]);
+   erpSyncQueueAggregate($pdo, 'journal_aggregate', $type.':'.$no, [
+    'voucher_id'=>$headerId,'voucher_no'=>$no,'voucher_type'=>$type,'voucher_date'=>$date,
+    'branch_id'=>(int)($_SESSION['branch_id']??1),'period_id'=>(int)($_SESSION['period_id']??1),
+    'description'=>$desc,'is_posted'=>$post,'created_by'=>(int)($_SESSION['user_id']??1),
+    'details'=>array_map(static function(array $line):array{return ['account_code'=>$line[0],'currency_code'=>$line[1],'exchange_rate'=>(float)$line[2],'debit_foreign'=>(float)$line[3],'credit_foreign'=>(float)$line[4],'debit_local'=>(float)$line[5],'credit_local'=>(float)$line[6],'line_notes'=>$line[7]];},$lines),
+   ], (int)($_SESSION['branch_id']??1));
    $pdo->commit();
    $msg='<div class="erp-alert erp-alert-success">تم حفظ السند'.($post?' وترحيله':'').'.</div>';
   }
